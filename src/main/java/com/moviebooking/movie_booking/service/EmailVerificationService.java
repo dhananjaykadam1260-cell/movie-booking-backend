@@ -1,11 +1,11 @@
 package com.moviebooking.movie_booking.service;
 
 import java.security.SecureRandom;
-import java.time.Instant;
+import java.time.Duration;
 import java.util.Locale;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -15,23 +15,24 @@ import com.moviebooking.movie_booking.repository.UserRepository;
 @Service
 public class EmailVerificationService {
 
+    private static final Duration OTP_TTL = Duration.ofMinutes(5);
+    private static final Duration TOKEN_TTL = Duration.ofMinutes(10);
+    private static final int MAX_ATTEMPTS = 5;
+
     private final UserRepository userRepository;
     private final EmailService emailService;
+    private final StringRedisTemplate redis;
 
     private final SecureRandom random = new SecureRandom();
 
-    private final ConcurrentHashMap<String, OtpEntry> otpStore =
-            new ConcurrentHashMap<>();
-
-    private final ConcurrentHashMap<String, TokenEntry> tokenStore =
-            new ConcurrentHashMap<>();
-
     public EmailVerificationService(
             UserRepository userRepository,
-            EmailService emailService) {
+            EmailService emailService,
+            StringRedisTemplate redis) {
 
         this.userRepository = userRepository;
         this.emailService = emailService;
+        this.redis = redis;
     }
 
     public void sendOtp(String inputEmail) {
@@ -54,36 +55,31 @@ public class EmailVerificationService {
             );
         }
 
-        cleanupExpiredEntries();
-
         String otp = String.format(
                 Locale.ROOT,
                 "%06d",
                 random.nextInt(1_000_000)
         );
 
-        OtpEntry entry = new OtpEntry(
-                otp,
-                Instant.now().plusSeconds(300)
-        );
-
-        otpStore.put(email, entry);
+        // Store the OTP and reset the attempt counter. Both expire after 5 minutes.
+        redis.opsForValue().set(otpKey(email), otp, OTP_TTL);
+        redis.delete(attemptsKey(email));
 
         try {
             emailService.sendVerificationOtp(email, otp);
         } catch (Exception e) {
-            otpStore.remove(email, entry);
+            redis.delete(otpKey(email));
+            e.printStackTrace();
 
             throw new ResponseStatusException(
                     HttpStatus.INTERNAL_SERVER_ERROR,
-                    "Unable to send OTP. Please check your email configuration."
+                    "Unable to send OTP. Please check your email configuration.",
+                    e
             );
         }
     }
 
-    public synchronized String verifyOtp(
-            String inputEmail,
-            String inputOtp) {
+    public String verifyOtp(String inputEmail, String inputOtp) {
 
         String email = normalizeEmail(inputEmail);
 
@@ -94,35 +90,32 @@ public class EmailVerificationService {
             );
         }
 
-        OtpEntry entry = otpStore.get(email);
+        String storedOtp = redis.opsForValue().get(otpKey(email));
 
-        if (entry == null ||
-                !entry.expiresAt.isAfter(Instant.now())) {
-
-            otpStore.remove(email);
-
+        if (storedOtp == null) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "OTP expired or not found. Please request a new OTP."
             );
         }
 
-        if (entry.attempts >= 5) {
-            otpStore.remove(email);
-
+        if (currentAttempts(email) >= MAX_ATTEMPTS) {
+            clearOtp(email);
             throw new ResponseStatusException(
                     HttpStatus.TOO_MANY_REQUESTS,
                     "Too many incorrect attempts. Request a new OTP."
             );
         }
 
-        if (!entry.otp.equals(inputOtp.trim())) {
+        if (!storedOtp.equals(inputOtp.trim())) {
 
-            entry.attempts++;
+            Long count = redis.opsForValue().increment(attemptsKey(email));
+            redis.expire(attemptsKey(email), OTP_TTL);
 
-            if (entry.attempts >= 5) {
-                otpStore.remove(email);
+            long attempts = count == null ? 1 : count;
 
+            if (attempts >= MAX_ATTEMPTS) {
+                clearOtp(email);
                 throw new ResponseStatusException(
                         HttpStatus.TOO_MANY_REQUESTS,
                         "Too many incorrect attempts. Request a new OTP."
@@ -135,17 +128,11 @@ public class EmailVerificationService {
             );
         }
 
-        otpStore.remove(email, entry);
+        clearOtp(email);
 
         String verificationToken = UUID.randomUUID().toString();
 
-        tokenStore.put(
-                verificationToken,
-                new TokenEntry(
-                        email,
-                        Instant.now().plusSeconds(600)
-                )
-        );
+        redis.opsForValue().set(tokenKey(verificationToken), email, TOKEN_TTL);
 
         return verificationToken;
     }
@@ -161,23 +148,36 @@ public class EmailVerificationService {
 
         String email = normalizeEmail(inputEmail);
 
-        TokenEntry entry = tokenStore.get(verificationToken);
+        String storedEmail = redis.opsForValue().get(tokenKey(verificationToken));
 
-        if (entry == null) {
-            return false;
-        }
-
-        if (!entry.expiresAt.isAfter(Instant.now())) {
-            tokenStore.remove(verificationToken, entry);
-            return false;
-        }
-
-        if (!entry.email.equals(email)) {
+        if (storedEmail == null || !storedEmail.equals(email)) {
             return false;
         }
 
         // Token can only be used once.
-        return tokenStore.remove(verificationToken, entry);
+        return Boolean.TRUE.equals(redis.delete(tokenKey(verificationToken)));
+    }
+
+    private long currentAttempts(String email) {
+        String value = redis.opsForValue().get(attemptsKey(email));
+        return value == null ? 0 : Long.parseLong(value);
+    }
+
+    private void clearOtp(String email) {
+        redis.delete(otpKey(email));
+        redis.delete(attemptsKey(email));
+    }
+
+    private String otpKey(String email) {
+        return "otp:" + email;
+    }
+
+    private String attemptsKey(String email) {
+        return "otp:attempts:" + email;
+    }
+
+    private String tokenKey(String token) {
+        return "verify:" + token;
     }
 
     private String normalizeEmail(String email) {
@@ -190,41 +190,5 @@ public class EmailVerificationService {
         }
 
         return email.trim().toLowerCase(Locale.ROOT);
-    }
-
-    private void cleanupExpiredEntries() {
-
-        Instant now = Instant.now();
-
-        otpStore.entrySet().removeIf(
-                entry -> !entry.getValue().expiresAt.isAfter(now)
-        );
-
-        tokenStore.entrySet().removeIf(
-                entry -> !entry.getValue().expiresAt.isAfter(now)
-        );
-    }
-
-    private static class OtpEntry {
-
-        private final String otp;
-        private final Instant expiresAt;
-        private int attempts = 0;
-
-        private OtpEntry(String otp, Instant expiresAt) {
-            this.otp = otp;
-            this.expiresAt = expiresAt;
-        }
-    }
-
-    private static class TokenEntry {
-
-        private final String email;
-        private final Instant expiresAt;
-
-        private TokenEntry(String email, Instant expiresAt) {
-            this.email = email;
-            this.expiresAt = expiresAt;
-        }
     }
 }
