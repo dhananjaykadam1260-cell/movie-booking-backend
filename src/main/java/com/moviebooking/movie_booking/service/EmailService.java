@@ -41,46 +41,162 @@ public class EmailService {
         mailSender.send(message);
     }
     
-    public void sendTicketEmail(
-            String email,
-            String name,
-            byte[] pdf,
-            Long bookingId) {
+    
+public void sendTicketEmail(
+        String email,
+        String name,
+        byte[] pdf,
+        Long bookingId) {
 
-        try {
+    try {
+        MimeMessage message = mailSender.createMimeMessage();
 
-            MimeMessage message = mailSender.createMimeMessage();
+        MimeMessageHelper helper =
+                new MimeMessageHelper(message, true, "UTF-8");
 
-            MimeMessageHelper helper =
-                    new MimeMessageHelper(message, true);
+        helper.setFrom(fromEmail, "MovieBooking");
+        helper.setTo(email);
 
-            helper.setFrom(fromEmail, "Movie Booking");
-            helper.setTo(email);
+        helper.setSubject(
+                "🎬 Booking Confirmed! Your Movie Night Awaits | MovieBooking"
+        );
 
-            helper.setSubject(
-                    "Your Movie Ticket - Booking #" + bookingId
-            );
+        String html = """
+            <!DOCTYPE html>
+            <html>
+            <body style="margin:0;padding:30px 10px;background:#f3f4f6;
+                         font-family:Arial,sans-serif;color:#171923;">
 
-            helper.setText(
-                    "Hello " + name + ",\n\n" +
-                    "Your movie booking is confirmed.\n" +
-                    "Your ticket is attached as a PDF.\n\n" +
-                    "Enjoy your movie!"
-            );
+              <table width="100%" cellpadding="0" cellspacing="0"
+                     style="max-width:600px;margin:auto;background:#ffffff;
+                            border-radius:16px;overflow:hidden;">
 
-            helper.addAttachment(
-                    "Movie-Ticket-" + bookingId + ".pdf",
-                    new ByteArrayResource(pdf)
-            );
+                <tr>
+                  <td style="background:#171923;padding:35px 30px;">
+                    <h2 style="color:#f5b544;letter-spacing:3px;
+                               margin:0;">MOVIEBOOKING</h2>
 
-            mailSender.send(message);
+                    <p style="color:#4ade80;font-size:12px;
+                              font-weight:bold;margin-top:25px;">
+                      ✓ BOOKING CONFIRMED
+                    </p>
 
-        } catch (Exception e) {
-            throw new RuntimeException(
-                    "Failed to send ticket email", e
-            );
-        }
+                    <h1 style="color:white;font-size:29px;
+                               margin:12px 0;">
+                      You're going to the movies!
+                    </h1>
+
+                    <p style="color:#d1d5db;line-height:24px;">
+                      Your seats are secured. Get ready for
+                      an unforgettable experience.
+                    </p>
+                  </td>
+                </tr>
+
+                <tr>
+                  <td style="padding:32px 30px;">
+
+                    <h2 style="font-size:21px;">
+                      Hello %s,
+                    </h2>
+
+                    <p style="color:#64748b;line-height:25px;">
+                      Your booking has been successfully confirmed.
+                      We've attached your official movie ticket
+                      as a PDF.
+                    </p>
+
+                    <table width="100%" cellpadding="0"
+                           cellspacing="0"
+                           style="background:#f8fafc;border:1px solid #e5e7eb;
+                                  border-radius:12px;margin:25px 0;">
+
+                      <tr>
+                        <td style="padding:20px;">
+                          <p style="color:#64748b;font-size:11px;
+                                    letter-spacing:1px;margin:0;">
+                            BOOKING REFERENCE
+                          </p>
+
+                          <h2 style="margin:8px 0;color:#171923;">
+                            #%d
+                          </h2>
+
+                          <span style="color:#16a34a;font-weight:bold;
+                                       font-size:13px;">
+                            CONFIRMED
+                          </span>
+                        </td>
+                      </tr>
+                    </table>
+
+                    <h3 style="font-size:16px;">
+                      Your ticket is attached
+                    </h3>
+
+                    <p style="background:#fff1f2;padding:16px;
+                              border-radius:10px;color:#be123c;
+                              font-size:14px;">
+                      📎 Movie-Ticket-%d.pdf
+                    </p>
+
+                    <p style="font-size:13px;color:#64748b;
+                              line-height:23px;">
+                      Please present your PDF ticket at the
+                      theatre entrance.
+                    </p>
+
+                    <p style="margin-top:30px;font-weight:bold;">
+                      Enjoy the show! 🍿
+                    </p>
+
+                    <p style="color:#64748b;font-size:13px;">
+                      Thank you for choosing MovieBooking.
+                    </p>
+
+                  </td>
+                </tr>
+
+                <tr>
+                  <td style="background:#171923;padding:24px;
+                             text-align:center;">
+                    <h3 style="color:#f5b544;margin:0;">
+                      MOVIEBOOKING
+                    </h3>
+
+                    <p style="color:#9ca3af;font-size:11px;
+                              margin-bottom:0;">
+                      © MovieBooking. All rights reserved.
+                    </p>
+                  </td>
+                </tr>
+
+              </table>
+            </body>
+            </html>
+            """.formatted(name, bookingId, bookingId);
+
+        helper.setText(
+                "Hello " + name +
+                ", your booking #" + bookingId +
+                " is confirmed. Your PDF ticket is attached.",
+                html
+        );
+
+        helper.addAttachment(
+                "Movie-Ticket-" + bookingId + ".pdf",
+                new ByteArrayResource(pdf)
+        );
+
+        mailSender.send(message);
+
+    } catch (Exception e) {
+        throw new RuntimeException(
+                "Failed to send ticket email", e
+        );
     }
+}
+
     
     public void sendVerificationOtp(String email, String otp) {
 
